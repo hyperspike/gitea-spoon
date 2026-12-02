@@ -25,9 +25,12 @@
 
 # Use distroless as minimal base image to package the manager binary
 # Refer to https://github.com/GoogleContainerTools/distroless for more details
+# BACKEND selects the forge build: gitea or forgejo (built by `make manager-<backend>`).
+ARG BACKEND=gitea
 FROM gcr.io/distroless/static:nonroot
+ARG BACKEND
 WORKDIR /
-COPY manager .
+COPY manager-${BACKEND} /manager
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]

@@ -27,21 +27,20 @@ import (
 	"strings"
 	"time"
 
-	"code.gitea.io/gitea/models/db"
-	"code.gitea.io/gitea/models/user"
-	"code.gitea.io/gitea/modules/setting"
+	"hyperspike.io/gitea-spoon/internal/backend"
 )
 
 type Local struct {
-	ctx context.Context
+	ctx     context.Context
+	backend backend.Backend
 }
 
 // NewLocal returns a new Local
-func New(ctx context.Context) *Local {
+func New(ctx context.Context, b backend.Backend) *Local {
 	if ctx == nil {
 		ctx = context.TODO()
 	}
-	return &Local{ctx: ctx}
+	return &Local{ctx: ctx, backend: b}
 }
 
 func sanitizeInput(input string) string {
@@ -73,7 +72,7 @@ func (l *Local) reconcileAdminPassword() error {
 	if password == "" {
 		return fmt.Errorf("GITEA_ADMIN_PASSWORD is not set")
 	}
-	if err := l.initDB(); err != nil {
+	if err := l.backend.InitDB(l.ctx); err != nil {
 		return err
 	}
 	slog.Info("reconciling admin password", slog.String("username", sanitizeInput(username))) // #nosec G706 - sanitizeInput is used to prevent log injection
@@ -82,16 +81,8 @@ func (l *Local) reconcileAdminPassword() error {
 		return nil
 	}
 
-	gitUser, err := user.GetUserByName(l.ctx, username)
-	if err != nil {
-		return fmt.Errorf("unable to get user %s: %w", username, err)
-	}
-	if err := gitUser.SetPassword(password); err != nil {
-		return fmt.Errorf("unable to set password for user %s: %w", username, err)
-	}
-	gitUser.MustChangePassword = false
-	if err := user.UpdateUserCols(l.ctx, gitUser, "passwd", "passwd_hash_algo", "salt", "must_change_password"); err != nil {
-		return fmt.Errorf("unable to update user %s: %w", username, err)
+	if err := l.backend.SetUserPassword(l.ctx, username, password); err != nil {
+		return err
 	}
 	slog.Info("updated admin password", slog.String("username", sanitizeInput(username))) // #nosec G706 - sanitizeInput is used to prevent log injection
 	return nil
@@ -125,23 +116,5 @@ func (l *Local) validateAdminPassword(username, password string) error {
 		return fmt.Errorf("unable to authenticate user: %s", resp.Status)
 	}
 	slog.Info("successfully authenticated user", slog.String("username", sanitizeInput(username))) // #nosec G706 - sanitizeInput is used to prevent log injection
-	return nil
-}
-
-func (l *Local) initDB() error {
-	setting.InitCfgProvider("/data/gitea/conf/app.ini")
-	// setting.LoadCommonSettings()
-	// setting.MustInstalled()
-	setting.LoadDBSetting()
-
-	if setting.Database.Type == "" {
-		err := fmt.Errorf(`database settings are missing from the configuration file: %q
-Ensure you are running in the correct environment or set the correct configuration file with -c.
-If this is the intended configuration file complete the [database] section`, setting.CustomConf)
-		return fmt.Errorf("failed to load database settings: %w", err)
-	}
-	if err := db.InitEngine(l.ctx); err != nil {
-		return fmt.Errorf("unable to initialize the database using the configuration in %q. Error: %w", setting.CustomConf, err)
-	}
 	return nil
 }

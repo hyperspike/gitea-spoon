@@ -12,6 +12,20 @@ endif
 
 GO := $(shell which go)
 
+# BACKENDS are the forges gitea-spoon is built for. Each lives in its own Go
+# module under backends/ because Gitea and Forgejo pin incompatible dependencies.
+BACKENDS := gitea forgejo
+MODULES := . $(addprefix backends/,$(BACKENDS))
+# BACKEND selects the forge for `make run`.
+BACKEND ?= gitea
+
+# forgejo.org can't be fetched as a Go module, so the forgejo backend builds
+# against a pinned checkout (see backends/forgejo/go.mod).
+FORGEJO_VERSION ?= v17.0.2
+FORGEJO_REPO ?= https://codeberg.org/forgejo/forgejo.git
+FORGEJO_SRC := backends/forgejo/.forgejo-src
+FORGEJO_STAMP := $(FORGEJO_SRC)/.spoon-$(FORGEJO_VERSION)
+
 # CONTAINER_TOOL defines the container tool to be used for building images.
 # Be aware that the target commands are only tested with Docker which is
 # scaffolded by default. However, you might want to replace it to use other
@@ -56,19 +70,19 @@ help: ## Display this help.
 
 .PHONY: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
-	$Q$(CONTROLLER_GEN) rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
+	$Q$(CONTROLLER_GEN) rbac:roleName=manager-role crd webhook paths="./internal/..." output:crd:artifacts:config=config/crd/bases
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
-	$Q$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./..."
+	$Q$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./internal/..."
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.
-	$Q$(GO) fmt ./...
+	$Qfor m in $(MODULES); do (cd $$m && $(GO) fmt ./...); done
 
 .PHONY: vet
-vet: ## Run go vet against code.
-	$Q$(GO) vet ./...
+vet: forgejo-src ## Run go vet against code.
+	$Qfor m in $(MODULES); do (cd $$m && $(GO) vet ./...); done
 
 .PHONY: test
 test: manifests generate fmt vet envtest ## Run tests.
@@ -80,43 +94,54 @@ test-e2e:
 	go test ./test/e2e/ -v -ginkgo.v
 
 .PHONY: lint
-lint: golangci-lint ## Run golangci-lint linter
-	$Q$(GOLANGCI_LINT) run
+lint: golangci-lint forgejo-src ## Run golangci-lint linter
+	$Qfor m in $(MODULES); do (cd $$m && $(GOLANGCI_LINT) run --config $(CURDIR)/.golangci.yml) || exit 1; done
 
 .PHONY: lint-fix
-lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
-	$Q$(GOLANGCI_LINT) run --fix
+lint-fix: golangci-lint forgejo-src ## Run golangci-lint linter and perform fixes
+	$Qfor m in $(MODULES); do (cd $$m && $(GOLANGCI_LINT) run --config $(CURDIR)/.golangci.yml --fix) || exit 1; done
 
 .PHONY: gosec
-gosec: gosecbin ## Run gosec security checks
-	$Q$(GOSEC) ./...
+gosec: gosecbin forgejo-src ## Run gosec security checks
+	$Qfor m in $(MODULES); do (cd $$m && $(GOSEC) ./...) || exit 1; done
 
 ##@ Build
 
-build: manager ## Build manager binary.
+.PHONY: build
+build: $(addprefix manager-,$(BACKENDS)) ## Build a manager binary per backend.
 
-manager: manifests generate fmt vet ## Build manager binary.
-	$QCGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(VV) \
+.PHONY: $(addprefix manager-,$(BACKENDS))
+$(addprefix manager-,$(BACKENDS)): manager-%: manifests generate fmt vet ## Build the manager binary for one backend (manager-gitea, manager-forgejo).
+	$Qcd backends/$* && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build $(VV) \
 		-trimpath \
-		-gcflags all="-trimpath=/src -trimpath=$(PWD)" \
-		-asmflags all="-trimpath=/src -trimpath=$(PWD)" \
+		-gcflags all="-trimpath=/src -trimpath=$(CURDIR)" \
+		-asmflags all="-trimpath=/src -trimpath=$(CURDIR)" \
 		-installsuffix cgo \
-		-o $@ cmd/main.go
+		-o $(CURDIR)/$@ .
+
+.PHONY: forgejo-src
+forgejo-src: $(FORGEJO_STAMP) ## Fetch the pinned Forgejo source the forgejo backend builds against.
+$(FORGEJO_STAMP):
+	rm -rf $(FORGEJO_SRC)
+	git -c advice.detachedHead=false clone -q --depth 1 --branch $(FORGEJO_VERSION) $(FORGEJO_REPO) $(FORGEJO_SRC)
+	touch $@
 
 .PHONY: run
-run: manifests generate fmt vet ## Run a controller from your host.
-	go run ./cmd/main.go
+run: manifests generate fmt vet ## Run a controller from your host (BACKEND=gitea|forgejo).
+	cd backends/$(BACKEND) && $(GO) run .
 
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 .PHONY: docker-build
-docker-build: manager ## Build docker image with the manager.
-	$Q$(CONTAINER_TOOL) build -t ${IMG} .
+docker-build: build ## Build docker images: ${IMG} for Gitea, ${IMG}-forgejo for Forgejo.
+	$Q$(CONTAINER_TOOL) build --build-arg BACKEND=gitea -t ${IMG} .
+	$Q$(CONTAINER_TOOL) build --build-arg BACKEND=forgejo -t ${IMG}-forgejo .
 
 .PHONY: docker-push
-docker-push: ## Push docker image with the manager.
+docker-push: ## Push docker images with the manager.
 	$(CONTAINER_TOOL) push ${IMG}
+	$(CONTAINER_TOOL) push ${IMG}-forgejo
 
 # PLATFORMS defines the target platforms for the manager image be built to provide support to multiple
 # architectures. (i.e. make docker-buildx IMG=myregistry/mypoperator:0.0.1). To use this option you need to:
@@ -131,7 +156,7 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	sed -e '1 s/\(^FROM\)/FROM --platform=\$$\{BUILDPLATFORM\}/; t' -e ' 1,// s//FROM --platform=\$$\{BUILDPLATFORM\}/' Dockerfile > Dockerfile.cross
 	- $(CONTAINER_TOOL) buildx create --name gitea-spoon-builder
 	$(CONTAINER_TOOL) buildx use gitea-spoon-builder
-	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross .
+	- $(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --build-arg BACKEND=$(BACKEND) --tag ${IMG} -f Dockerfile.cross .
 	- $(CONTAINER_TOOL) buildx rm gitea-spoon-builder
 	rm Dockerfile.cross
 

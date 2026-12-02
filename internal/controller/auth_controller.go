@@ -18,7 +18,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -27,20 +26,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	model "code.gitea.io/gitea/models/auth"
-	"code.gitea.io/gitea/models/db"
-	"code.gitea.io/gitea/modules/setting"
-	service "code.gitea.io/gitea/services/auth"
-	"code.gitea.io/gitea/services/auth/source/oauth2"
-
 	hyperv1 "hyperspike.io/gitea-operator/api/v1"
+	"hyperspike.io/gitea-spoon/internal/backend"
 	corev1 "k8s.io/api/core/v1"
 )
 
 // AuthReconciler reconciles a Auth object
 type AuthReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme  *runtime.Scheme
+	Backend backend.Backend
 }
 
 const authFinalizer = "auth.hyperspike.io/finalizer"
@@ -107,7 +102,7 @@ func (r *AuthReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 
 func (r *AuthReconciler) addSource(ctx context.Context, auth *hyperv1.Auth) error {
 	logger := log.FromContext(ctx)
-	if err := initDB(ctx); err != nil {
+	if err := r.Backend.InitDB(ctx); err != nil {
 		logger.Error(err, "Failed to initialize database")
 		return err
 	}
@@ -121,23 +116,16 @@ func (r *AuthReconciler) addSource(ctx context.Context, auth *hyperv1.Auth) erro
 		logger.Error(err, "Failed to get clientSecret secret", "name", auth.Name)
 		return err
 	}
-	src := &oauth2.Source{
-		Provider:                      auth.Spec.Provider,
-		ClientID:                      clientID,
-		ClientSecret:                  clientSecret,
-		Scopes:                        auth.Spec.Scopes,
-		OpenIDConnectAutoDiscoveryURL: auth.Spec.AutoDiscoveryURL,
-		GroupClaimName:                auth.Spec.GroupClaimName,
-		CustomURLMapping:              nil,
-	}
-	logger.Info("Creating source", "name", auth.Name, "provider", src.Provider)
-	err = model.CreateSource(ctx, &model.Source{
-		Type:     model.OAuth2,
-		Name:     auth.Name,
-		IsActive: true,
-		Cfg:      src,
-	})
-	if err != nil {
+	logger.Info("Creating source", "name", auth.Name, "provider", auth.Spec.Provider)
+	if err := r.Backend.CreateOAuth2Source(ctx, backend.OAuth2Source{
+		Name:             auth.Name,
+		Provider:         auth.Spec.Provider,
+		ClientID:         clientID,
+		ClientSecret:     clientSecret,
+		Scopes:           auth.Spec.Scopes,
+		AutoDiscoveryURL: auth.Spec.AutoDiscoveryURL,
+		GroupClaimName:   auth.Spec.GroupClaimName,
+	}); err != nil {
 		logger.Error(err, "Failed to create auth source", "name", auth.Name)
 		return err
 	}
@@ -146,36 +134,13 @@ func (r *AuthReconciler) addSource(ctx context.Context, auth *hyperv1.Auth) erro
 
 func (r *AuthReconciler) deleteSource(ctx context.Context, auth *hyperv1.Auth) error {
 	logger := log.FromContext(ctx)
-	if err := initDB(ctx); err != nil {
+	if err := r.Backend.InitDB(ctx); err != nil {
 		logger.Error(err, "Failed to initialize database", "name", auth.Name)
 		return err
 	}
-	source, err := model.GetSourceByID(ctx, int64(1))
-	if err != nil {
-		return err
-	}
-
-	return service.DeleteSource(ctx, source)
-}
-
-func initDB(ctx context.Context) error {
-	logger := log.FromContext(ctx)
-	setting.InitCfgProvider("/data/gitea/conf/app.ini")
-	// setting.LoadCommonSettings()
-	// setting.MustInstalled()
-	setting.LoadDBSetting()
-
-	if setting.Database.Type == "" {
-		err := fmt.Errorf(`database settings are missing from the configuration file: %q
-Ensure you are running in the correct environment or set the correct configuration file with -c.
-If this is the intended configuration file complete the [database] section`, setting.CustomConf)
-		logger.Error(err, "Failed to load database settings")
-		return err
-	}
-	if err := db.InitEngine(ctx); err != nil {
-		return fmt.Errorf("unable to initialize the database using the configuration in %q. error: %w", setting.CustomConf, err)
-	}
-	return nil
+	// TODO: this always deletes source ID 1 rather than the source created
+	// for this Auth; look it up by name instead.
+	return r.Backend.DeleteOAuth2Source(ctx, 1)
 }
 
 // A utility function to get a secret via a secretkeyref/secretkeyselector

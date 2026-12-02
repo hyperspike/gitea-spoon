@@ -17,6 +17,14 @@ env:
 jobs:
   build-and-push-image:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+        # Gitea keeps the plain tags for compatibility with existing operators.
+        - backend: gitea
+          suffix: ''
+        - backend: forgejo
+          suffix: '-forgejo'
     permissions:
       contents: read # for trivy scan upload
       packages: write
@@ -39,6 +47,8 @@ jobs:
       uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
       with:
         images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ env.RELEASE_VERSION }}
+        flavor: |
+          suffix=${{ matrix.suffix }},onlatest=true
 
     - name: Setup Go ${{ matrix.go-version }}
       uses: actions/setup-go@v7
@@ -49,7 +59,7 @@ jobs:
       run: go version
     - name: Build it
       id: go_build
-      run: make V=1
+      run: make V=1 manager-${{ matrix.backend }}
 
     - name: Build and push Docker image
       uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -57,6 +67,8 @@ jobs:
       with:
         context: .
         push: true
+        build-args: |
+          BACKEND=${{ matrix.backend }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
 
@@ -70,7 +82,7 @@ jobs:
     - name: Run Trivy vulnerability scanner
       uses: aquasecurity/trivy-action@master
       with:
-        image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ env.RELEASE_VERSION }}'
+        image-ref: '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}${{ env.RELEASE_VERSION }}@${{ steps.docker_build.outputs.digest }}'
         format: 'sarif'
         output: 'trivy-results.sarif'
 
@@ -78,5 +90,6 @@ jobs:
       uses: github/codeql-action/upload-sarif@v4
       with:
         sarif_file: 'trivy-results.sarif'
+        category: trivy-${{ matrix.backend }}
       #env:
       #  GITHUB_TOKEN: ${{ secrets.TOKEN }}

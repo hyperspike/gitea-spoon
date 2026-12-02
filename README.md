@@ -7,10 +7,32 @@ Gitea-Spoon is a sidecar controller that manages Gitea Administrative tasks. It 
 Gitea-Spoon is a sidecar controller that manages Gitea Administrative tasks. It uses pull based approach to manage the Gitea instance, and it is designed to be deployed in the same pod as the Gitea instance.
 
 
+## Gitea and Forgejo
+
+Forgejo is a hard fork of Gitea and their databases have diverged, so
+gitea-spoon is built once per forge:
+
+| Backend | Go module                   | Image tag suffix | Binary            |
+|---------|-----------------------------|------------------|-------------------|
+| Gitea   | `backends/gitea`            | _(none)_         | `manager-gitea`   |
+| Forgejo | `backends/forgejo`          | `-forgejo`       | `manager-forgejo` |
+
+The forge-independent controllers live in `internal/` and call the
+`internal/backend.Backend` interface. Each backend module implements it against
+that forge's own packages.
+
+`forgejo.org` cannot be fetched as a Go module, so `make forgejo-src` clones
+Forgejo at `FORGEJO_VERSION` into `backends/forgejo/.forgejo-src`, which
+`backends/forgejo/go.mod` replaces `forgejo.org` with. When bumping
+`FORGEJO_VERSION`, also re-copy the `replace` lines from Forgejo's `go.mod`.
+
+Build both with `make build`, or one with `make manager-gitea` /
+`make manager-forgejo`.
+
 ## Getting Started
 
 ### Prerequisites
-- go version v1.22.0+
+- go version v1.27.0+
 - docker version 17.03+.
 - kubectl version v1.11.3+.
 - Access to a Kubernetes v1.11.3+ cluster.

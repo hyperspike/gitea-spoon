@@ -37,25 +37,31 @@ jobs:
         # Path to SARIF file relative to the root of the repository
         sarif_file: results.sarif
   golangci:
-    name: lint
+    name: lint (${{ matrix.module }})
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        module: [".", backends/gitea, backends/forgejo]
     steps:
     - uses: actions/setup-go@v7
       with:
         go-version: 1.27
     - uses: actions/checkout@v7
+    - name: Fetch pinned Forgejo source
+      if: matrix.module == 'backends/forgejo'
+      run: make forgejo-src
     - name: golangci-lint
       uses: golangci/golangci-lint-action@v9
       with:
         # Optional: version of golangci-lint to use in form of v1.2 or v1.2.3 or `latest` to use the latest version
         version: latest
 
-        # Optional: working directory, useful for monorepos
-        # working-directory: somedir
+        # Each backend is its own Go module.
+        working-directory: ${{ matrix.module }}
 
         # Optional: golangci-lint command line arguments.
         # args: --issues-exit-code=0
-        args: --timeout=5m --config=.golangci.yml
+        args: --timeout=5m --config=${{ github.workspace }}/.golangci.yml
 
         # Optional: show only new issues if it's a pull request. The default value is `false`.
         # only-new-issues: true

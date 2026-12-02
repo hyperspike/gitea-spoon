@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package main
+// Package app wires the forge-independent controllers to a backend.
+package app
 
 import (
 	"context"
@@ -38,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	hyperv1 "hyperspike.io/gitea-operator/api/v1"
+	"hyperspike.io/gitea-spoon/internal/backend"
 	"hyperspike.io/gitea-spoon/internal/controller"
 	"hyperspike.io/gitea-spoon/internal/local"
 	// +kubebuilder:scaffold:imports
@@ -55,7 +57,9 @@ func init() {
 	// +kubebuilder:scaffold:scheme
 }
 
-func main() {
+// Run starts the manager and the local reconciler using the given backend.
+// It parses command-line flags and does not return.
+func Run(b backend.Backend) {
 	var metricsAddr string
 	// var enableLeaderElection bool
 	var probeAddr string
@@ -79,6 +83,7 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	setupLog.Info("using backend", "backend", b.Name())
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -153,8 +158,9 @@ func main() {
 	}
 
 	if err = (&controller.AuthReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:  mgr.GetClient(),
+		Scheme:  mgr.GetScheme(),
+		Backend: b,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Auth")
 		os.Exit(1)
@@ -171,7 +177,7 @@ func main() {
 	}
 
 	ctx := context.Background()
-	l := local.New(ctx)
+	l := local.New(ctx, b)
 	go func() {
 		if err := l.Start(); err != nil {
 			setupLog.Error(err, "unable to start local reconciler")
